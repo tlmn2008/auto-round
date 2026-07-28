@@ -12,6 +12,7 @@ import math
 from typing import Optional
 
 import torch
+from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
 import torch.nn as nn
 
 try:
@@ -408,7 +409,7 @@ def matmul_hadUt(X):
 
 def random_hadamard_matrix(size, device):
     # See https://cornell-relaxml.github.io/quip-sharp/ , Section "Randomized Hadamard Transformation"
-    Q = torch.randint(low=0, high=2, size=(size,)).to(torch.float64)
+    Q = torch.randint(low=0, high=2, size=(size,)).to(_HP_DTYPE)
     Q = Q * 2 - 1
     Q = torch.diag(Q)
     return matmul_hadU(Q).to(device)
@@ -420,7 +421,7 @@ def deterministic_hadamard_matrix(size, device):
     Applies the butterfly ``matmul_hadU`` to an identity matrix so that the
     result is purely determined by ``get_hadK`` (no random sign flips).
     """
-    Q = torch.eye(size, dtype=torch.float64)
+    Q = torch.eye(size, dtype=_HP_DTYPE)
     return matmul_hadU(Q).to(device)
 
 
@@ -469,10 +470,10 @@ def apply_exact_had_to_linear(
     dev = W_.device
     init_shape = W_.shape
     compute_dev = _resolve_compute_device(compute_device)
-    W_ = W_.double().to(compute_dev)
+    W_ = W_.to(_HP_DTYPE).to(compute_dev)
 
     if had_matrix is not None:
-        H = had_matrix.to(device=compute_dev, dtype=torch.float64)
+        H = had_matrix.to(device=compute_dev, dtype=_HP_DTYPE)
         if had_dim == -1:
             # Full-dimension custom matrix
             if output:
@@ -553,7 +554,7 @@ def apply_cross_head_had_to_linear(
     dtype = W_.dtype
     dev = W_.device
     compute_dev = _resolve_compute_device(compute_device)
-    W_ = W_.double().to(compute_dev)
+    W_ = W_.to(_HP_DTYPE).to(compute_dev)
 
     out_f = W_.shape[0]
     # W shape: (out_features, hidden_size) where hidden_size = num_heads * head_dim
@@ -563,7 +564,7 @@ def apply_cross_head_had_to_linear(
     W_ = W_.transpose(1, 2).contiguous()
 
     if had_matrix is not None:
-        H = had_matrix.to(device=compute_dev, dtype=torch.float64)
+        H = had_matrix.to(device=compute_dev, dtype=_HP_DTYPE)
         # Apply H on last dim (num_heads): flat @ H.T
         flat = W_.reshape(-1, num_heads)
         W_ = (flat @ H.T).reshape(out_f, head_dim, num_heads)
@@ -686,7 +687,7 @@ def _apply_grouped_had_to_weight(W, group_size, side="input", use_fast_had=True,
     """
     gs = group_size
     dtype = W.dtype
-    W = W.double()
+    W = W.to(_HP_DTYPE)
 
     def _had_on_last_dim(X):
         """Apply Hadamard on the last dimension (size gs) of X shaped (..., gs)."""
@@ -729,16 +730,16 @@ def _rotate_linear_grouped(module, group_size, side="input", use_fast_had=True, 
     dtype = module.weight.data.dtype
     dev = module.weight.data.device
     compute_dev = _resolve_compute_device(compute_device)
-    W = module.weight.data.to(device=compute_dev, dtype=torch.float64)
+    W = module.weight.data.to(device=compute_dev, dtype=_HP_DTYPE)
     W = _apply_grouped_had_to_weight(W, group_size, side=side, use_fast_had=use_fast_had, had_matrix=had_matrix)
     module.weight.data = W.to(device=dev, dtype=dtype)
 
     if side == "output" and module.bias is not None:
-        bias = module.bias.data.to(device=compute_dev, dtype=torch.float64)
+        bias = module.bias.data.to(device=compute_dev, dtype=_HP_DTYPE)
         gs = group_size
         bias = bias.reshape(-1, gs)
         if had_matrix is not None:
-            H = had_matrix.to(device=compute_dev, dtype=torch.float64)
+            H = had_matrix.to(device=compute_dev, dtype=_HP_DTYPE)
             bias = (bias @ H.T).reshape(-1)
         elif use_fast_had and fast_hadamard_transform is not None and is_pow2(gs):
             bias = (
@@ -759,7 +760,7 @@ def _rotate_embedding_grouped(embedding, group_size, use_fast_had=True, compute_
     dtype = embedding.weight.data.dtype
     dev = embedding.weight.data.device
     compute_dev = _resolve_compute_device(compute_device)
-    W = embedding.weight.data.to(device=compute_dev, dtype=torch.float64)
+    W = embedding.weight.data.to(device=compute_dev, dtype=_HP_DTYPE)
     W = _apply_grouped_had_to_weight(W, group_size, side="input", use_fast_had=use_fast_had, had_matrix=had_matrix)
     new_W = W.to(device=dev, dtype=dtype)
     del W

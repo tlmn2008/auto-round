@@ -12,6 +12,7 @@ import typing
 from typing import Dict, Union
 
 import torch
+from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
 import tqdm
 
 from auto_round.algorithms.transforms.hadamard.inplace.hooks import (
@@ -69,15 +70,15 @@ def _fuse_ln_linear(
         linear_dtype = linear.weight.dtype
         dev = linear.weight.device
 
-        W_ = linear.weight.data.double()
-        ln_weight = layernorm.weight.double().to(dev)
+        W_ = linear.weight.data.to(_HP_DTYPE)
+        ln_weight = layernorm.weight.to(_HP_DTYPE).to(dev)
         linear.weight.data = (W_ * ln_weight).to(linear_dtype)
 
         if hasattr(layernorm, "bias") and layernorm.bias is not None:
             if linear.bias is None:
-                linear.bias = torch.nn.Parameter(torch.zeros(linear.out_features, dtype=torch.float64, device=dev))
-            ln_bias = layernorm.bias.double().to(dev)
-            linear.bias.data = linear.bias.data.double() + torch.matmul(W_, ln_bias)
+                linear.bias = torch.nn.Parameter(torch.zeros(linear.out_features, dtype=_HP_DTYPE, device=dev))
+            ln_bias = layernorm.bias.to(_HP_DTYPE).to(dev)
+            linear.bias.data = linear.bias.data.to(_HP_DTYPE) + torch.matmul(W_, ln_bias)
             linear.bias.data = linear.bias.data.to(linear_dtype)
 
 
@@ -111,14 +112,14 @@ def _rotate_weight_chunked(
     dtype = weight.dtype
     dev = weight.device
     out = torch.empty_like(weight)
-    Q_ = Q.to(device=compute_device, dtype=torch.float64)
+    Q_ = Q.to(device=compute_device, dtype=_HP_DTYPE)
     try:
         if side == "input":
             # (R, C) @ (C, C) → (R, C); chunk over R.
             R = weight.shape[0]
             for i in range(0, R, chunk):
                 j = min(i + chunk, R)
-                blk = weight.data[i:j].to(device=compute_device, dtype=torch.float64)
+                blk = weight.data[i:j].to(device=compute_device, dtype=_HP_DTYPE)
                 rotated = (blk @ Q_).to(device=dev, dtype=dtype)
                 out[i:j].copy_(rotated)
                 del blk, rotated
@@ -128,7 +129,7 @@ def _rotate_weight_chunked(
             Q_T = Q_.T.contiguous()
             for i in range(0, C, chunk):
                 j = min(i + chunk, C)
-                blk = weight.data[:, i:j].to(device=compute_device, dtype=torch.float64)
+                blk = weight.data[:, i:j].to(device=compute_device, dtype=_HP_DTYPE)
                 rotated = (Q_T @ blk).to(device=dev, dtype=dtype)
                 out[:, i:j].copy_(rotated)
                 del blk, rotated
@@ -156,8 +157,8 @@ def _rotate_linear_by_Q(module: torch.nn.Linear, Q: torch.Tensor, side: str, com
         dtype = module.bias.data.dtype
         dev = module.bias.data.device
         # Bias is a 1-D vector → small; safe to do in one shot.
-        b = module.bias.data.to(device=cdev, dtype=torch.float64)
-        Q_ = Q.to(device=cdev, dtype=torch.float64)
+        b = module.bias.data.to(device=cdev, dtype=_HP_DTYPE)
+        Q_ = Q.to(device=cdev, dtype=_HP_DTYPE)
         new_b = torch.matmul(Q_.T, b).to(device=dev, dtype=dtype)
         del b, Q_
         module.bias.data = new_b
@@ -186,10 +187,10 @@ def _uses_layernorm_with_mean(model, mapping: RotationMapping) -> bool:
 def _bake_mean_into_linear(linear: torch.nn.Linear) -> None:
     """Subtract column-wise mean from a Linear layer's weight (and mean from bias)."""
     linear_dtype = linear.weight.dtype
-    W_ = linear.weight.data.double()
+    W_ = linear.weight.data.to(_HP_DTYPE)
     linear.weight.data = (W_ - W_.mean(dim=-2, keepdim=True)).to(linear_dtype)
     if linear.bias is not None:
-        b_ = linear.bias.data.double()
+        b_ = linear.bias.data.to(_HP_DTYPE)
         linear.bias.data = (b_ - b_.mean()).to(linear_dtype)
 
 
@@ -197,13 +198,13 @@ def _subtract_embedding_mean(model, mapping: RotationMapping) -> None:
     """Subtract per-row mean from the embedding weight matrix."""
     W = _resolve(model, mapping.embedding)
     dtype = W.weight.data.dtype
-    W_ = W.weight.data.to(dtype=torch.float64)
+    W_ = W.weight.data.to(dtype=_HP_DTYPE)
     W.weight.data = (W_ - W_.mean(dim=-1, keepdim=True)).to(dtype=dtype)
 
     if mapping.positional_embedding is not None:
         P = _resolve(model, mapping.positional_embedding)
         p_dtype = P.weight.data.dtype
-        P_ = P.weight.data.to(dtype=torch.float64)
+        P_ = P.weight.data.to(dtype=_HP_DTYPE)
         P.weight.data = (P_ - P_.mean(dim=-1, keepdim=True)).to(dtype=p_dtype)
 
 

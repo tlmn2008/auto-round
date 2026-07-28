@@ -1,0 +1,634 @@
+diff --git a/auto_round/algorithms/transforms/_corex_dtype.py b/auto_round/algorithms/transforms/_corex_dtype.py
+new file mode 100644
+index 00000000..97fb260e
+--- /dev/null
++++ b/auto_round/algorithms/transforms/_corex_dtype.py
+@@ -0,0 +1,51 @@
++# Copyright (c) 2025 Intel Corporation
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#    http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""High-precision compute dtype selector for rotation/Hadamard transforms.
++
++The SpinQuant / Hadamard rotation code paths use ``torch.float64`` intermediates
++to minimise numerical drift.  On the Iluvatar CoreX (ivcore11) GPU there is no
++real FP64 support: FP64 GEMM raises ``RuntimeError: gemm of double is not
++supported on CoreX``.  To keep the transforms runnable there, we transparently
++fall back to ``float32`` **only** when a CoreX platform is detected; on
++NVIDIA/CPU/XPU the behaviour is byte-for-byte unchanged (still ``float64``).
++
++Detection is intentionally cheap and side-effect free (SDK path probe first),
++so importing this module never initialises CUDA on the default path.
++"""
++
++import os
++
++import torch
++
++
++def _is_corex() -> bool:
++    # Primary signal: CoreX SDK install path (present on ivcore11 hosts, absent on NVIDIA).
++    if os.path.exists("/usr/local/corex") or os.environ.get("COREX_PATH"):
++        return True
++    # Secondary signal: device name, only probed if CUDA is already initialised.
++    try:
++        if torch.cuda.is_available():
++            name = torch.cuda.get_device_name(0).lower()
++            if "iluvatar" in name or "bi-v" in name or "corex" in name:
++                return True
++    except Exception:
++        pass
++    return False
++
++
++IS_COREX = _is_corex()
++
++# Non-CoreX platforms keep the original float64 high-precision path unchanged.
++HP_DTYPE = torch.float32 if IS_COREX else torch.float64
+diff --git a/auto_round/algorithms/transforms/hadamard/inplace/apply.py b/auto_round/algorithms/transforms/hadamard/inplace/apply.py
+index d2adb750..9ad05a65 100644
+--- a/auto_round/algorithms/transforms/hadamard/inplace/apply.py
++++ b/auto_round/algorithms/transforms/hadamard/inplace/apply.py
+@@ -12,6 +12,7 @@ import typing
+ from typing import Dict, Union
+ 
+ import torch
++from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
+ import tqdm
+ 
+ from auto_round.algorithms.transforms.hadamard.inplace.hooks import (
+@@ -69,15 +70,15 @@ def _fuse_ln_linear(
+         linear_dtype = linear.weight.dtype
+         dev = linear.weight.device
+ 
+-        W_ = linear.weight.data.double()
+-        ln_weight = layernorm.weight.double().to(dev)
++        W_ = linear.weight.data.to(_HP_DTYPE)
++        ln_weight = layernorm.weight.to(_HP_DTYPE).to(dev)
+         linear.weight.data = (W_ * ln_weight).to(linear_dtype)
+ 
+         if hasattr(layernorm, "bias") and layernorm.bias is not None:
+             if linear.bias is None:
+-                linear.bias = torch.nn.Parameter(torch.zeros(linear.out_features, dtype=torch.float64, device=dev))
+-            ln_bias = layernorm.bias.double().to(dev)
+-            linear.bias.data = linear.bias.data.double() + torch.matmul(W_, ln_bias)
++                linear.bias = torch.nn.Parameter(torch.zeros(linear.out_features, dtype=_HP_DTYPE, device=dev))
++            ln_bias = layernorm.bias.to(_HP_DTYPE).to(dev)
++            linear.bias.data = linear.bias.data.to(_HP_DTYPE) + torch.matmul(W_, ln_bias)
+             linear.bias.data = linear.bias.data.to(linear_dtype)
+ 
+ 
+@@ -111,14 +112,14 @@ def _rotate_weight_chunked(
+     dtype = weight.dtype
+     dev = weight.device
+     out = torch.empty_like(weight)
+-    Q_ = Q.to(device=compute_device, dtype=torch.float64)
++    Q_ = Q.to(device=compute_device, dtype=_HP_DTYPE)
+     try:
+         if side == "input":
+             # (R, C) @ (C, C) → (R, C); chunk over R.
+             R = weight.shape[0]
+             for i in range(0, R, chunk):
+                 j = min(i + chunk, R)
+-                blk = weight.data[i:j].to(device=compute_device, dtype=torch.float64)
++                blk = weight.data[i:j].to(device=compute_device, dtype=_HP_DTYPE)
+                 rotated = (blk @ Q_).to(device=dev, dtype=dtype)
+                 out[i:j].copy_(rotated)
+                 del blk, rotated
+@@ -128,7 +129,7 @@ def _rotate_weight_chunked(
+             Q_T = Q_.T.contiguous()
+             for i in range(0, C, chunk):
+                 j = min(i + chunk, C)
+-                blk = weight.data[:, i:j].to(device=compute_device, dtype=torch.float64)
++                blk = weight.data[:, i:j].to(device=compute_device, dtype=_HP_DTYPE)
+                 rotated = (Q_T @ blk).to(device=dev, dtype=dtype)
+                 out[:, i:j].copy_(rotated)
+                 del blk, rotated
+@@ -156,8 +157,8 @@ def _rotate_linear_by_Q(module: torch.nn.Linear, Q: torch.Tensor, side: str, com
+         dtype = module.bias.data.dtype
+         dev = module.bias.data.device
+         # Bias is a 1-D vector → small; safe to do in one shot.
+-        b = module.bias.data.to(device=cdev, dtype=torch.float64)
+-        Q_ = Q.to(device=cdev, dtype=torch.float64)
++        b = module.bias.data.to(device=cdev, dtype=_HP_DTYPE)
++        Q_ = Q.to(device=cdev, dtype=_HP_DTYPE)
+         new_b = torch.matmul(Q_.T, b).to(device=dev, dtype=dtype)
+         del b, Q_
+         module.bias.data = new_b
+@@ -186,10 +187,10 @@ def _uses_layernorm_with_mean(model, mapping: RotationMapping) -> bool:
+ def _bake_mean_into_linear(linear: torch.nn.Linear) -> None:
+     """Subtract column-wise mean from a Linear layer's weight (and mean from bias)."""
+     linear_dtype = linear.weight.dtype
+-    W_ = linear.weight.data.double()
++    W_ = linear.weight.data.to(_HP_DTYPE)
+     linear.weight.data = (W_ - W_.mean(dim=-2, keepdim=True)).to(linear_dtype)
+     if linear.bias is not None:
+-        b_ = linear.bias.data.double()
++        b_ = linear.bias.data.to(_HP_DTYPE)
+         linear.bias.data = (b_ - b_.mean()).to(linear_dtype)
+ 
+ 
+@@ -197,13 +198,13 @@ def _subtract_embedding_mean(model, mapping: RotationMapping) -> None:
+     """Subtract per-row mean from the embedding weight matrix."""
+     W = _resolve(model, mapping.embedding)
+     dtype = W.weight.data.dtype
+-    W_ = W.weight.data.to(dtype=torch.float64)
++    W_ = W.weight.data.to(dtype=_HP_DTYPE)
+     W.weight.data = (W_ - W_.mean(dim=-1, keepdim=True)).to(dtype=dtype)
+ 
+     if mapping.positional_embedding is not None:
+         P = _resolve(model, mapping.positional_embedding)
+         p_dtype = P.weight.data.dtype
+-        P_ = P.weight.data.to(dtype=torch.float64)
++        P_ = P.weight.data.to(dtype=_HP_DTYPE)
+         P.weight.data = (P_ - P_.mean(dim=-1, keepdim=True)).to(dtype=p_dtype)
+ 
+ 
+diff --git a/auto_round/algorithms/transforms/hadamard/inplace/hooks.py b/auto_round/algorithms/transforms/hadamard/inplace/hooks.py
+index 057d881d..ca8c3992 100644
+--- a/auto_round/algorithms/transforms/hadamard/inplace/hooks.py
++++ b/auto_round/algorithms/transforms/hadamard/inplace/hooks.py
+@@ -12,6 +12,7 @@ import math
+ from typing import Optional
+ 
+ import torch
++from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
+ import torch.nn as nn
+ 
+ try:
+@@ -408,7 +409,7 @@ def matmul_hadUt(X):
+ 
+ def random_hadamard_matrix(size, device):
+     # See https://cornell-relaxml.github.io/quip-sharp/ , Section "Randomized Hadamard Transformation"
+-    Q = torch.randint(low=0, high=2, size=(size,)).to(torch.float64)
++    Q = torch.randint(low=0, high=2, size=(size,)).to(_HP_DTYPE)
+     Q = Q * 2 - 1
+     Q = torch.diag(Q)
+     return matmul_hadU(Q).to(device)
+@@ -420,7 +421,7 @@ def deterministic_hadamard_matrix(size, device):
+     Applies the butterfly ``matmul_hadU`` to an identity matrix so that the
+     result is purely determined by ``get_hadK`` (no random sign flips).
+     """
+-    Q = torch.eye(size, dtype=torch.float64)
++    Q = torch.eye(size, dtype=_HP_DTYPE)
+     return matmul_hadU(Q).to(device)
+ 
+ 
+@@ -469,10 +470,10 @@ def apply_exact_had_to_linear(
+     dev = W_.device
+     init_shape = W_.shape
+     compute_dev = _resolve_compute_device(compute_device)
+-    W_ = W_.double().to(compute_dev)
++    W_ = W_.to(_HP_DTYPE).to(compute_dev)
+ 
+     if had_matrix is not None:
+-        H = had_matrix.to(device=compute_dev, dtype=torch.float64)
++        H = had_matrix.to(device=compute_dev, dtype=_HP_DTYPE)
+         if had_dim == -1:
+             # Full-dimension custom matrix
+             if output:
+@@ -553,7 +554,7 @@ def apply_cross_head_had_to_linear(
+     dtype = W_.dtype
+     dev = W_.device
+     compute_dev = _resolve_compute_device(compute_device)
+-    W_ = W_.double().to(compute_dev)
++    W_ = W_.to(_HP_DTYPE).to(compute_dev)
+ 
+     out_f = W_.shape[0]
+     # W shape: (out_features, hidden_size) where hidden_size = num_heads * head_dim
+@@ -563,7 +564,7 @@ def apply_cross_head_had_to_linear(
+     W_ = W_.transpose(1, 2).contiguous()
+ 
+     if had_matrix is not None:
+-        H = had_matrix.to(device=compute_dev, dtype=torch.float64)
++        H = had_matrix.to(device=compute_dev, dtype=_HP_DTYPE)
+         # Apply H on last dim (num_heads): flat @ H.T
+         flat = W_.reshape(-1, num_heads)
+         W_ = (flat @ H.T).reshape(out_f, head_dim, num_heads)
+@@ -686,7 +687,7 @@ def _apply_grouped_had_to_weight(W, group_size, side="input", use_fast_had=True,
+     """
+     gs = group_size
+     dtype = W.dtype
+-    W = W.double()
++    W = W.to(_HP_DTYPE)
+ 
+     def _had_on_last_dim(X):
+         """Apply Hadamard on the last dimension (size gs) of X shaped (..., gs)."""
+@@ -729,16 +730,16 @@ def _rotate_linear_grouped(module, group_size, side="input", use_fast_had=True,
+     dtype = module.weight.data.dtype
+     dev = module.weight.data.device
+     compute_dev = _resolve_compute_device(compute_device)
+-    W = module.weight.data.to(device=compute_dev, dtype=torch.float64)
++    W = module.weight.data.to(device=compute_dev, dtype=_HP_DTYPE)
+     W = _apply_grouped_had_to_weight(W, group_size, side=side, use_fast_had=use_fast_had, had_matrix=had_matrix)
+     module.weight.data = W.to(device=dev, dtype=dtype)
+ 
+     if side == "output" and module.bias is not None:
+-        bias = module.bias.data.to(device=compute_dev, dtype=torch.float64)
++        bias = module.bias.data.to(device=compute_dev, dtype=_HP_DTYPE)
+         gs = group_size
+         bias = bias.reshape(-1, gs)
+         if had_matrix is not None:
+-            H = had_matrix.to(device=compute_dev, dtype=torch.float64)
++            H = had_matrix.to(device=compute_dev, dtype=_HP_DTYPE)
+             bias = (bias @ H.T).reshape(-1)
+         elif use_fast_had and fast_hadamard_transform is not None and is_pow2(gs):
+             bias = (
+@@ -759,7 +760,7 @@ def _rotate_embedding_grouped(embedding, group_size, use_fast_had=True, compute_
+     dtype = embedding.weight.data.dtype
+     dev = embedding.weight.data.device
+     compute_dev = _resolve_compute_device(compute_device)
+-    W = embedding.weight.data.to(device=compute_dev, dtype=torch.float64)
++    W = embedding.weight.data.to(device=compute_dev, dtype=_HP_DTYPE)
+     W = _apply_grouped_had_to_weight(W, group_size, side="input", use_fast_had=use_fast_had, had_matrix=had_matrix)
+     new_W = W.to(device=dev, dtype=dtype)
+     del W
+diff --git a/auto_round/algorithms/transforms/spinquant/preprocessor.py b/auto_round/algorithms/transforms/spinquant/preprocessor.py
+index c816c3d9..4d384539 100644
+--- a/auto_round/algorithms/transforms/spinquant/preprocessor.py
++++ b/auto_round/algorithms/transforms/spinquant/preprocessor.py
+@@ -26,6 +26,7 @@ from dataclasses import dataclass
+ from typing import Any, Optional
+ 
+ import torch
++from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
+ import torch.nn as nn
+ 
+ from auto_round.algorithms.transforms.base import BaseRotationConfig
+@@ -690,7 +691,7 @@ class SpinQuantPreprocessor:
+                     "[SpinQuant] random_r1=True but spinquant_R1 buffer not found. "
+                     "Ensure _init_rotation_matrices() was called first."
+                 )
+-            R1_full = R1_full.data.to(torch.float64)
++            R1_full = R1_full.data.to(_HP_DTYPE)
+             hadamard_K, K = None, None
+         else:
+             R1_full = None
+@@ -727,7 +728,7 @@ class SpinQuantPreprocessor:
+                     # Random R1: explicit matrix multiply
+                     R = R1_full.to(layer_device)
+                     if r1_size == in_features:
+-                        W = module.weight.data.to(torch.float64)
++                        W = module.weight.data.to(_HP_DTYPE)
+                         module.weight.data = (W @ R).to(dtype)
+                     elif in_features % r1_size == 0:
+                         # Block rotation must use W @ R (not W @ R.T) to stay
+@@ -746,12 +747,12 @@ class SpinQuantPreprocessor:
+                     if r1_size == in_features:
+                         module.weight.data = matmul_hadU(module.weight.data, hadamard_K=had_K_local, K=K).to(dtype)
+                     elif in_features % r1_size == 0:
+-                        R_block = had_K_local.to(torch.float64)
++                        R_block = had_K_local.to(_HP_DTYPE)
+                         if R_block.shape[0] != r1_size:
+                             had_1, _ = get_hadamard_K(r1_size // K)
+                             R_block = torch.kron(
+-                                had_K_local.to(device="cpu", dtype=torch.float64),
+-                                had_1.to(device="cpu", dtype=torch.float64),
++                                had_K_local.to(device="cpu", dtype=_HP_DTYPE),
++                                had_1.to(device="cpu", dtype=_HP_DTYPE),
+                             )
+                         R_block = R_block / math.sqrt(r1_size)
+                         rotate_in_channels_(module, R_in=R_block)
+@@ -790,12 +791,12 @@ class SpinQuantPreprocessor:
+                 return (x,) + args[1:]
+ 
+         else:
+-            R_block = hadamard_K.to(torch.float64)
++            R_block = hadamard_K.to(_HP_DTYPE)
+             if R_block.shape[0] != r1_size:
+                 had_1, _ = get_hadamard_K(r1_size // K)
+                 R_block = torch.kron(
+-                    hadamard_K.to(device="cpu", dtype=torch.float64),
+-                    had_1.to(device="cpu", dtype=torch.float64),
++                    hadamard_K.to(device="cpu", dtype=_HP_DTYPE),
++                    had_1.to(device="cpu", dtype=_HP_DTYPE),
+                 )
+             R_block = R_block / math.sqrt(r1_size)
+             R_block_f32 = R_block.float()
+@@ -859,8 +860,8 @@ class SpinQuantPreprocessor:
+         embed = self._get_embed_tokens()
+         if embed is not None:
+             with torch.no_grad():
+-                W_f64 = embed.weight.data.to(torch.float64)
+-                R_f64 = R1.to(embed.weight.device).to(torch.float64)
++                W_f64 = embed.weight.data.to(_HP_DTYPE)
++                R_f64 = R1.to(embed.weight.device).to(_HP_DTYPE)
+                 if W_f64.shape[-1] == r1_size:
+                     new_w = torch.matmul(W_f64, R_f64)
+                 elif W_f64.shape[-1] % r1_size == 0:
+@@ -937,7 +938,7 @@ class SpinQuantPreprocessor:
+         if R2_head is None:
+             return
+ 
+-        R2 = R2_head.data.to(torch.float64)
++        R2 = R2_head.data.to(_HP_DTYPE)
+         R2_T = R2.t()
+ 
+         n_fused = 0
+@@ -950,7 +951,7 @@ class SpinQuantPreprocessor:
+             if hasattr(attn, "v_proj"):
+                 W = attn.v_proj.weight.data
+                 dtype = W.dtype
+-                W = W.to(torch.float64)
++                W = W.to(_HP_DTYPE)
+                 n_heads = W.shape[0] // self.head_dim
+                 W_reshaped = W.reshape(n_heads, self.head_dim, W.shape[1])
+                 W_reshaped = torch.einsum("ij,kjl->kil", R2_T, W_reshaped)
+@@ -961,7 +962,7 @@ class SpinQuantPreprocessor:
+             if hasattr(attn, "o_proj"):
+                 W = attn.o_proj.weight.data
+                 dtype = W.dtype
+-                W = W.to(torch.float64)
++                W = W.to(_HP_DTYPE)
+                 n_heads = W.shape[1] // self.head_dim
+                 W_reshaped = W.reshape(W.shape[0], n_heads, self.head_dim)
+                 W_reshaped = torch.einsum("ijk,kl->ijl", W_reshaped, R2)
+@@ -993,7 +994,7 @@ class SpinQuantPreprocessor:
+             R4_matrix = getattr(self.model, "spinquant_R4_matrix", None)
+             if R4_matrix is None:
+                 raise RuntimeError("[SpinQuant] random_r4=True but spinquant_R4_matrix buffer not found.")
+-            R4 = R4_matrix.to(torch.float64)
++            R4 = R4_matrix.to(_HP_DTYPE)
+ 
+         n_fused = 0
+         for layer in self._get_layers():
+@@ -1006,7 +1007,7 @@ class SpinQuantPreprocessor:
+ 
+                 if use_random:
+                     # Random: explicit W @ R per block
+-                    W = W.to(torch.float64)
++                    W = W.to(_HP_DTYPE)
+                     if r4_size == W.shape[1]:
+                         mlp.down_proj.weight.data = (W @ R4).to(dtype)
+                     else:
+diff --git a/auto_round/algorithms/transforms/spinquant/rotation_utils.py b/auto_round/algorithms/transforms/spinquant/rotation_utils.py
+index 6f5cd91a..298c67dc 100644
+--- a/auto_round/algorithms/transforms/spinquant/rotation_utils.py
++++ b/auto_round/algorithms/transforms/spinquant/rotation_utils.py
+@@ -16,6 +16,7 @@ import math
+ from typing import Optional, Tuple
+ 
+ import torch
++from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
+ import torch.nn as nn
+ 
+ # ---------------------------------------------------------------------------
+@@ -45,10 +46,10 @@ def random_hadamard_matrix(
+     Works for any size supported by :func:`get_hadamard_K` (power-of-2 or
+     known non-power-of-2 sizes like 12, 20, 28, etc.).
+     """
+-    D = torch.randint(0, 2, (size,), dtype=torch.float64, device=device) * 2 - 1
++    D = torch.randint(0, 2, (size,), dtype=_HP_DTYPE, device=device) * 2 - 1
+     Q = torch.diag(D)
+     hadamard_K, K = get_hadamard_K(size)
+-    hadamard_K = hadamard_K.to(dtype=torch.float64, device=device)
++    hadamard_K = hadamard_K.to(dtype=_HP_DTYPE, device=device)
+     result = matmul_hadU(Q, hadamard_K=hadamard_K, K=K)
+     return result.to(dtype=dtype)
+ 
+@@ -280,12 +281,12 @@ class InputRotationWrapperHadamard(nn.Module):
+ 
+         # For block rotation, pre-build the full rotation matrix
+         if not self._use_butterfly:
+-            rot_mat = hadamard_K.to(torch.float64)
++            rot_mat = hadamard_K.to(_HP_DTYPE)
+             if rot_mat.shape[0] != rotation_size:
+                 had_1, _ = get_hadamard_K(rotation_size // K)
+                 rot_mat = torch.kron(
+-                    hadamard_K.to(device="cpu", dtype=torch.float64),
+-                    had_1.to(device="cpu", dtype=torch.float64),
++                    hadamard_K.to(device="cpu", dtype=_HP_DTYPE),
++                    had_1.to(device="cpu", dtype=_HP_DTYPE),
+                 )
+             self.register_buffer(
+                 "rotation_matrix",
+@@ -366,8 +367,8 @@ def rotate_in_channels_(
+         return
+ 
+     rot_size = R.shape[0]
+-    W_f64 = W.to(torch.float64)
+-    R_f64 = R.to(torch.float64)
++    W_f64 = W.to(_HP_DTYPE)
++    R_f64 = R.to(_HP_DTYPE)
+ 
+     if W.shape[-1] == rot_size:
+         # Full rotation: W_new = W @ R.T
+@@ -419,8 +420,8 @@ def rotate_out_channels_(
+         return
+ 
+     rot_size = R.shape[0]
+-    W_f64 = W.to(torch.float64)
+-    R_f64 = R.to(torch.float64)
++    W_f64 = W.to(_HP_DTYPE)
++    R_f64 = R.to(_HP_DTYPE)
+ 
+     # output rotation: we need to rotate rows (output dim) of W
+     # For block rotation, use W.T so rotation acts on the last dim,
+@@ -440,7 +441,7 @@ def rotate_out_channels_(
+ 
+     # Rotate bias if present
+     if layer.bias is not None:
+-        bias_f64 = layer.bias.data.to(torch.float64)
++        bias_f64 = layer.bias.data.to(_HP_DTYPE)
+         if bias_f64.shape[0] == rot_size:
+             layer.bias.data = (R_f64.T @ bias_f64).to(layer.bias.dtype)
+         elif bias_f64.shape[0] % rot_size == 0:
+@@ -505,23 +506,23 @@ def _fuse_rmsnorm_llama_like(model: nn.Module) -> None:
+     for layer in layers:
+         # 1. input_layernorm -> q / k / v
+         if hasattr(layer, "input_layernorm") and hasattr(layer.input_layernorm, "weight"):
+-            gamma = layer.input_layernorm.weight.data.to(torch.float64)
++            gamma = layer.input_layernorm.weight.data.to(_HP_DTYPE)
+             if hasattr(layer, "self_attn"):
+                 for proj_name in ("q_proj", "k_proj", "v_proj"):
+                     if hasattr(layer.self_attn, proj_name):
+                         proj = getattr(layer.self_attn, proj_name)
+-                        w = proj.weight.data.to(torch.float64)
++                        w = proj.weight.data.to(_HP_DTYPE)
+                         proj.weight.data = (w * gamma.view(1, -1)).to(proj.weight.dtype)
+             layer.input_layernorm.weight.data.fill_(1.0)
+ 
+         # 2. post_attention_layernorm -> gate / up
+         if hasattr(layer, "post_attention_layernorm") and hasattr(layer.post_attention_layernorm, "weight"):
+-            gamma = layer.post_attention_layernorm.weight.data.to(torch.float64)
++            gamma = layer.post_attention_layernorm.weight.data.to(_HP_DTYPE)
+             if hasattr(layer, "mlp"):
+                 for proj_name in ("gate_proj", "up_proj"):
+                     if hasattr(layer.mlp, proj_name):
+                         proj = getattr(layer.mlp, proj_name)
+-                        w = proj.weight.data.to(torch.float64)
++                        w = proj.weight.data.to(_HP_DTYPE)
+                         proj.weight.data = (w * gamma.view(1, -1)).to(proj.weight.dtype)
+             layer.post_attention_layernorm.weight.data.fill_(1.0)
+ 
+@@ -540,8 +541,8 @@ def _fuse_rmsnorm_llama_like(model: nn.Module) -> None:
+ 
+     lm_head = getattr(model, "lm_head", None)
+     if final_norm is not None and lm_head is not None and hasattr(final_norm, "weight"):
+-        gamma = final_norm.weight.data.to(torch.float64)
+-        w = lm_head.weight.data.to(torch.float64)
++        gamma = final_norm.weight.data.to(_HP_DTYPE)
++        w = lm_head.weight.data.to(_HP_DTYPE)
+         lm_head.weight.data = (w * gamma.view(1, -1)).to(lm_head.weight.dtype)
+         final_norm.weight.data.fill_(1.0)
+ 
+@@ -606,12 +607,12 @@ def apply_hadamard_to_linear(
+     W = module.weight.data
+     dtype = W.dtype
+     device = W.device
+-    W = W.to(torch.float64)
++    W = W.to(_HP_DTYPE)
+ 
+     if had_dim == -1:
+         # Full Hadamard on the relevant dimension
+         dim = out_features if output else in_features
+-        H = deterministic_hadamard_matrix(dim, dtype=torch.float64, device=device)
++        H = deterministic_hadamard_matrix(dim, dtype=_HP_DTYPE, device=device)
+         if output:
+             # W_new = H @ W  (rotate output channels)
+             W = H @ W
+@@ -620,7 +621,7 @@ def apply_hadamard_to_linear(
+             W = W @ H
+     else:
+         # Per-chunk Hadamard (block-diagonal application)
+-        H = deterministic_hadamard_matrix(had_dim, dtype=torch.float64, device=device)
++        H = deterministic_hadamard_matrix(had_dim, dtype=_HP_DTYPE, device=device)
+         if output:
+             # Apply H per had_dim chunk on the output (row) dimension
+             # W shape: [out_features, in_features]
+@@ -646,7 +647,7 @@ def apply_hadamard_to_linear(
+ 
+     # Handle bias for output-side rotation
+     if output and module.bias is not None:
+-        b = module.bias.data.to(torch.float64)
++        b = module.bias.data.to(_HP_DTYPE)
+         if had_dim == -1:
+             b = H @ b
+         else:
+diff --git a/auto_round/algorithms/transforms/spinquant/serialize.py b/auto_round/algorithms/transforms/spinquant/serialize.py
+index 634619ad..a254090d 100644
+--- a/auto_round/algorithms/transforms/spinquant/serialize.py
++++ b/auto_round/algorithms/transforms/spinquant/serialize.py
+@@ -32,6 +32,7 @@ from dataclasses import asdict
+ from typing import TYPE_CHECKING, Any, Optional
+ 
+ import torch
++from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
+ import torch.nn as nn
+ 
+ from auto_round.algorithms.transforms.spinquant.rotation_utils import (
+@@ -498,12 +499,12 @@ def _apply_block_rotation_butterfly(
+     dtype = x.dtype
+ 
+     # Build full rotation matrix for the block
+-    R = had_K.to(torch.float64)
++    R = had_K.to(_HP_DTYPE)
+     if R.shape[0] != rot_size:
+         had_1, _ = get_hadamard_K(rot_size // K)
+         R = torch.kron(
+-            had_K.to(device="cpu", dtype=torch.float64),
+-            had_1.to(device="cpu", dtype=torch.float64),
++            had_K.to(device="cpu", dtype=_HP_DTYPE),
++            had_1.to(device="cpu", dtype=_HP_DTYPE),
+         )
+     R = (R / math.sqrt(rot_size)).to(device=x.device, dtype=dtype)
+ 
+diff --git a/test/test_cuda/advanced/test_evaluation.py b/test/test_cuda/advanced/test_evaluation.py
+index 8f6c354b..54b9a3e7 100644
+--- a/test/test_cuda/advanced/test_evaluation.py
++++ b/test/test_cuda/advanced/test_evaluation.py
+@@ -21,7 +21,10 @@ from ...helpers import opt_name_or_path
+ 
+ 
+ @pytest.mark.skipif(
+-    not os.path.exists("/usr/bin/nvidia-smi") and not os.path.exists("/usr/local/cuda"), reason="CUDA not available"
++    not os.path.exists("/usr/bin/nvidia-smi")
++    and not os.path.exists("/usr/local/cuda")
++    and not os.path.exists("/usr/local/corex"),  # CoreX(ivcore11) SDK path; keeps NVIDIA detection intact
++    reason="CUDA not available",
+ )
+ class TestHFEvaluation:
+     """Test different evaluation modes: --eval and --eval_backend."""
+diff --git a/test/test_cuda/integrations/test_vllm.py b/test/test_cuda/integrations/test_vllm.py
+index b58254c5..acedf407 100644
+--- a/test/test_cuda/integrations/test_vllm.py
++++ b/test/test_cuda/integrations/test_vllm.py
+@@ -141,7 +141,10 @@ def test_mixed_llmcompressor_format_vllm(tiny_opt_model_path, dataloader, tmp_pa
+ 
+ 
+ @pytest.mark.skipif(
+-    not os.path.exists("/usr/bin/nvidia-smi") and not os.path.exists("/usr/local/cuda"), reason="CUDA not available"
++    not os.path.exists("/usr/bin/nvidia-smi")
++    and not os.path.exists("/usr/local/cuda")
++    and not os.path.exists("/usr/local/corex"),  # CoreX(ivcore11) SDK path; keeps NVIDIA detection intact
++    reason="CUDA not available",
+ )
+ class TestVllmEvaluation:
+     """Test VLLM backend evaluation functionality."""
+diff --git a/auto_round/algorithms/transforms/_corex_dtype.py b/auto_round/algorithms/transforms/_corex_dtype.py
+new file mode 100644
+index 00000000..97fb260e
+--- /dev/null
++++ b/auto_round/algorithms/transforms/_corex_dtype.py
+@@ -0,0 +1,51 @@
++# Copyright (c) 2025 Intel Corporation
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#    http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""High-precision compute dtype selector for rotation/Hadamard transforms.
++
++The SpinQuant / Hadamard rotation code paths use ``torch.float64`` intermediates
++to minimise numerical drift.  On the Iluvatar CoreX (ivcore11) GPU there is no
++real FP64 support: FP64 GEMM raises ``RuntimeError: gemm of double is not
++supported on CoreX``.  To keep the transforms runnable there, we transparently
++fall back to ``float32`` **only** when a CoreX platform is detected; on
++NVIDIA/CPU/XPU the behaviour is byte-for-byte unchanged (still ``float64``).
++
++Detection is intentionally cheap and side-effect free (SDK path probe first),
++so importing this module never initialises CUDA on the default path.
++"""
++
++import os
++
++import torch
++
++
++def _is_corex() -> bool:
++    # Primary signal: CoreX SDK install path (present on ivcore11 hosts, absent on NVIDIA).
++    if os.path.exists("/usr/local/corex") or os.environ.get("COREX_PATH"):
++        return True
++    # Secondary signal: device name, only probed if CUDA is already initialised.
++    try:
++        if torch.cuda.is_available():
++            name = torch.cuda.get_device_name(0).lower()
++            if "iluvatar" in name or "bi-v" in name or "corex" in name:
++                return True
++    except Exception:
++        pass
++    return False
++
++
++IS_COREX = _is_corex()
++
++# Non-CoreX platforms keep the original float64 high-precision path unchanged.
++HP_DTYPE = torch.float32 if IS_COREX else torch.float64

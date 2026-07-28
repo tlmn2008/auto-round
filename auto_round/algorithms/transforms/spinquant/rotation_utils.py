@@ -16,6 +16,7 @@ import math
 from typing import Optional, Tuple
 
 import torch
+from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
 import torch.nn as nn
 
 # ---------------------------------------------------------------------------
@@ -45,10 +46,10 @@ def random_hadamard_matrix(
     Works for any size supported by :func:`get_hadamard_K` (power-of-2 or
     known non-power-of-2 sizes like 12, 20, 28, etc.).
     """
-    D = torch.randint(0, 2, (size,), dtype=torch.float64, device=device) * 2 - 1
+    D = torch.randint(0, 2, (size,), dtype=_HP_DTYPE, device=device) * 2 - 1
     Q = torch.diag(D)
     hadamard_K, K = get_hadamard_K(size)
-    hadamard_K = hadamard_K.to(dtype=torch.float64, device=device)
+    hadamard_K = hadamard_K.to(dtype=_HP_DTYPE, device=device)
     result = matmul_hadU(Q, hadamard_K=hadamard_K, K=K)
     return result.to(dtype=dtype)
 
@@ -280,12 +281,12 @@ class InputRotationWrapperHadamard(nn.Module):
 
         # For block rotation, pre-build the full rotation matrix
         if not self._use_butterfly:
-            rot_mat = hadamard_K.to(torch.float64)
+            rot_mat = hadamard_K.to(_HP_DTYPE)
             if rot_mat.shape[0] != rotation_size:
                 had_1, _ = get_hadamard_K(rotation_size // K)
                 rot_mat = torch.kron(
-                    hadamard_K.to(device="cpu", dtype=torch.float64),
-                    had_1.to(device="cpu", dtype=torch.float64),
+                    hadamard_K.to(device="cpu", dtype=_HP_DTYPE),
+                    had_1.to(device="cpu", dtype=_HP_DTYPE),
                 )
             self.register_buffer(
                 "rotation_matrix",
@@ -366,8 +367,8 @@ def rotate_in_channels_(
         return
 
     rot_size = R.shape[0]
-    W_f64 = W.to(torch.float64)
-    R_f64 = R.to(torch.float64)
+    W_f64 = W.to(_HP_DTYPE)
+    R_f64 = R.to(_HP_DTYPE)
 
     if W.shape[-1] == rot_size:
         # Full rotation: W_new = W @ R.T
@@ -419,8 +420,8 @@ def rotate_out_channels_(
         return
 
     rot_size = R.shape[0]
-    W_f64 = W.to(torch.float64)
-    R_f64 = R.to(torch.float64)
+    W_f64 = W.to(_HP_DTYPE)
+    R_f64 = R.to(_HP_DTYPE)
 
     # output rotation: we need to rotate rows (output dim) of W
     # For block rotation, use W.T so rotation acts on the last dim,
@@ -440,7 +441,7 @@ def rotate_out_channels_(
 
     # Rotate bias if present
     if layer.bias is not None:
-        bias_f64 = layer.bias.data.to(torch.float64)
+        bias_f64 = layer.bias.data.to(_HP_DTYPE)
         if bias_f64.shape[0] == rot_size:
             layer.bias.data = (R_f64.T @ bias_f64).to(layer.bias.dtype)
         elif bias_f64.shape[0] % rot_size == 0:
@@ -505,23 +506,23 @@ def _fuse_rmsnorm_llama_like(model: nn.Module) -> None:
     for layer in layers:
         # 1. input_layernorm -> q / k / v
         if hasattr(layer, "input_layernorm") and hasattr(layer.input_layernorm, "weight"):
-            gamma = layer.input_layernorm.weight.data.to(torch.float64)
+            gamma = layer.input_layernorm.weight.data.to(_HP_DTYPE)
             if hasattr(layer, "self_attn"):
                 for proj_name in ("q_proj", "k_proj", "v_proj"):
                     if hasattr(layer.self_attn, proj_name):
                         proj = getattr(layer.self_attn, proj_name)
-                        w = proj.weight.data.to(torch.float64)
+                        w = proj.weight.data.to(_HP_DTYPE)
                         proj.weight.data = (w * gamma.view(1, -1)).to(proj.weight.dtype)
             layer.input_layernorm.weight.data.fill_(1.0)
 
         # 2. post_attention_layernorm -> gate / up
         if hasattr(layer, "post_attention_layernorm") and hasattr(layer.post_attention_layernorm, "weight"):
-            gamma = layer.post_attention_layernorm.weight.data.to(torch.float64)
+            gamma = layer.post_attention_layernorm.weight.data.to(_HP_DTYPE)
             if hasattr(layer, "mlp"):
                 for proj_name in ("gate_proj", "up_proj"):
                     if hasattr(layer.mlp, proj_name):
                         proj = getattr(layer.mlp, proj_name)
-                        w = proj.weight.data.to(torch.float64)
+                        w = proj.weight.data.to(_HP_DTYPE)
                         proj.weight.data = (w * gamma.view(1, -1)).to(proj.weight.dtype)
             layer.post_attention_layernorm.weight.data.fill_(1.0)
 
@@ -540,8 +541,8 @@ def _fuse_rmsnorm_llama_like(model: nn.Module) -> None:
 
     lm_head = getattr(model, "lm_head", None)
     if final_norm is not None and lm_head is not None and hasattr(final_norm, "weight"):
-        gamma = final_norm.weight.data.to(torch.float64)
-        w = lm_head.weight.data.to(torch.float64)
+        gamma = final_norm.weight.data.to(_HP_DTYPE)
+        w = lm_head.weight.data.to(_HP_DTYPE)
         lm_head.weight.data = (w * gamma.view(1, -1)).to(lm_head.weight.dtype)
         final_norm.weight.data.fill_(1.0)
 
@@ -606,12 +607,12 @@ def apply_hadamard_to_linear(
     W = module.weight.data
     dtype = W.dtype
     device = W.device
-    W = W.to(torch.float64)
+    W = W.to(_HP_DTYPE)
 
     if had_dim == -1:
         # Full Hadamard on the relevant dimension
         dim = out_features if output else in_features
-        H = deterministic_hadamard_matrix(dim, dtype=torch.float64, device=device)
+        H = deterministic_hadamard_matrix(dim, dtype=_HP_DTYPE, device=device)
         if output:
             # W_new = H @ W  (rotate output channels)
             W = H @ W
@@ -620,7 +621,7 @@ def apply_hadamard_to_linear(
             W = W @ H
     else:
         # Per-chunk Hadamard (block-diagonal application)
-        H = deterministic_hadamard_matrix(had_dim, dtype=torch.float64, device=device)
+        H = deterministic_hadamard_matrix(had_dim, dtype=_HP_DTYPE, device=device)
         if output:
             # Apply H per had_dim chunk on the output (row) dimension
             # W shape: [out_features, in_features]
@@ -646,7 +647,7 @@ def apply_hadamard_to_linear(
 
     # Handle bias for output-side rotation
     if output and module.bias is not None:
-        b = module.bias.data.to(torch.float64)
+        b = module.bias.data.to(_HP_DTYPE)
         if had_dim == -1:
             b = H @ b
         else:

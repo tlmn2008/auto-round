@@ -32,6 +32,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, Optional
 
 import torch
+from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
 import torch.nn as nn
 
 from auto_round.algorithms.transforms.spinquant.rotation_utils import (
@@ -498,12 +499,12 @@ def _apply_block_rotation_butterfly(
     dtype = x.dtype
 
     # Build full rotation matrix for the block
-    R = had_K.to(torch.float64)
+    R = had_K.to(_HP_DTYPE)
     if R.shape[0] != rot_size:
         had_1, _ = get_hadamard_K(rot_size // K)
         R = torch.kron(
-            had_K.to(device="cpu", dtype=torch.float64),
-            had_1.to(device="cpu", dtype=torch.float64),
+            had_K.to(device="cpu", dtype=_HP_DTYPE),
+            had_1.to(device="cpu", dtype=_HP_DTYPE),
         )
     R = (R / math.sqrt(rot_size)).to(device=x.device, dtype=dtype)
 

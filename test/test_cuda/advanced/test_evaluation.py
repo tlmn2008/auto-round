@@ -21,7 +21,10 @@ from ...helpers import opt_name_or_path
 
 
 @pytest.mark.skipif(
-    not os.path.exists("/usr/bin/nvidia-smi") and not os.path.exists("/usr/local/cuda"), reason="CUDA not available"
+    not os.path.exists("/usr/bin/nvidia-smi")
+    and not os.path.exists("/usr/local/cuda")
+    and not os.path.exists("/usr/local/corex"),  # CoreX(ivcore11) SDK path; keeps NVIDIA detection intact
+    reason="CUDA not available",
 )
 class TestHFEvaluation:
     """Test different evaluation modes: --eval and --eval_backend."""

@@ -141,7 +141,10 @@ def test_mixed_llmcompressor_format_vllm(tiny_opt_model_path, dataloader, tmp_pa
 
 
 @pytest.mark.skipif(
-    not os.path.exists("/usr/bin/nvidia-smi") and not os.path.exists("/usr/local/cuda"), reason="CUDA not available"
+    not os.path.exists("/usr/bin/nvidia-smi")
+    and not os.path.exists("/usr/local/cuda")
+    and not os.path.exists("/usr/local/corex"),  # CoreX(ivcore11) SDK path; keeps NVIDIA detection intact
+    reason="CUDA not available",
 )
 class TestVllmEvaluation:
     """Test VLLM backend evaluation functionality."""

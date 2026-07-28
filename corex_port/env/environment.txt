@@ -1,0 +1,45 @@
+# Environment snapshot (Tue Jul 28 20:02:05 CST 2026)
+## ixsmi
+Timestamp    Tue Jul 28 20:02:05 2026
++--------------------------------------------------------------------------------+
+|  IX-ML: 4.4.0            Driver Version: 4.5.0          CUDA Version: 10.2     |
+|----------------------------------+----------------------+----------------------|
+| GPU  Name                        | Bus-Id               | Clock-SM  Clock-Mem  |
+| Fan  Temp  Perf    Pwr:Usage/Cap |      Memory-Usage    | GPU-Util  Compute M. |
+|==================================+======================+======================|
+| 0    Iluvatar BI-V150            | 00000000:29:00.0     | 500MHz    1600MHz    |
+| N/A  27C   P0       N/A / N/A    | 68MiB / 32768MiB     | 0%        Default    |
++----------------------------------+----------------------+----------------------+
+| 1    Iluvatar BI-V150            | 00000000:2C:00.0     | 500MHz    1600MHz    |
+| N/A  26C   P0       53W / 350W   | 68MiB / 32768MiB     | 0%        Default    |
++----------------------------------+----------------------+----------------------+
+
++--------------------------------------------------------------------------------+
+| Processes:                                                          GPU Memory |
+|  GPU        PID      Process name                                   Usage(MiB) |
+|================================================================================|
+|  No running processes found                                                    |
++--------------------------------------------------------------------------------+
+
+## torch
+torch 2.10.0
+cuda True
+device Iluvatar BI-V150
+capability (7, 1)
+bf16 True
+
+## key pkgs
+accelerate                               1.14.0
+datasets                                 5.0.0
+diffusers                                0.39.0
+gguf                                     0.19.0
+GPTQModel                                7.3.2
+lm_eval                                  0.4.12
+numpy                                    1.26.4
+onnx                                     1.22.0
+optimum                                  2.2.0
+pillow                                   12.2.0
+pytest                                   9.1.1
+torch                                    2.10.0+corex.4.5.0.20260630
+transformers                             5.14.1
+vllm                                     0.17.0+corex.4.5.0.20260630

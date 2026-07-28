@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 import torch
+from auto_round.algorithms.transforms._corex_dtype import HP_DTYPE as _HP_DTYPE  # CoreX(ivcore11): float32 fallback, float64 elsewhere
 import torch.nn as nn
 
 from auto_round.algorithms.transforms.base import BaseRotationConfig
@@ -690,7 +691,7 @@ class SpinQuantPreprocessor:
                     "[SpinQuant] random_r1=True but spinquant_R1 buffer not found. "
                     "Ensure _init_rotation_matrices() was called first."
                 )
-            R1_full = R1_full.data.to(torch.float64)
+            R1_full = R1_full.data.to(_HP_DTYPE)
             hadamard_K, K = None, None
         else:
             R1_full = None
@@ -727,7 +728,7 @@ class SpinQuantPreprocessor:
                     # Random R1: explicit matrix multiply
                     R = R1_full.to(layer_device)
                     if r1_size == in_features:
-                        W = module.weight.data.to(torch.float64)
+                        W = module.weight.data.to(_HP_DTYPE)
                         module.weight.data = (W @ R).to(dtype)
                     elif in_features % r1_size == 0:
                         # Block rotation must use W @ R (not W @ R.T) to stay
@@ -746,12 +747,12 @@ class SpinQuantPreprocessor:
                     if r1_size == in_features:
                         module.weight.data = matmul_hadU(module.weight.data, hadamard_K=had_K_local, K=K).to(dtype)
                     elif in_features % r1_size == 0:
-                        R_block = had_K_local.to(torch.float64)
+                        R_block = had_K_local.to(_HP_DTYPE)
                         if R_block.shape[0] != r1_size:
                             had_1, _ = get_hadamard_K(r1_size // K)
                             R_block = torch.kron(
-                                had_K_local.to(device="cpu", dtype=torch.float64),
-                                had_1.to(device="cpu", dtype=torch.float64),
+                                had_K_local.to(device="cpu", dtype=_HP_DTYPE),
+                                had_1.to(device="cpu", dtype=_HP_DTYPE),
                             )
                         R_block = R_block / math.sqrt(r1_size)
                         rotate_in_channels_(module, R_in=R_block)
@@ -790,12 +791,12 @@ class SpinQuantPreprocessor:
                 return (x,) + args[1:]
 
         else:
-            R_block = hadamard_K.to(torch.float64)
+            R_block = hadamard_K.to(_HP_DTYPE)
             if R_block.shape[0] != r1_size:
                 had_1, _ = get_hadamard_K(r1_size // K)
                 R_block = torch.kron(
-                    hadamard_K.to(device="cpu", dtype=torch.float64),
-                    had_1.to(device="cpu", dtype=torch.float64),
+                    hadamard_K.to(device="cpu", dtype=_HP_DTYPE),
+                    had_1.to(device="cpu", dtype=_HP_DTYPE),
                 )
             R_block = R_block / math.sqrt(r1_size)
             R_block_f32 = R_block.float()
@@ -859,8 +860,8 @@ class SpinQuantPreprocessor:
         embed = self._get_embed_tokens()
         if embed is not None:
             with torch.no_grad():
-                W_f64 = embed.weight.data.to(torch.float64)
-                R_f64 = R1.to(embed.weight.device).to(torch.float64)
+                W_f64 = embed.weight.data.to(_HP_DTYPE)
+                R_f64 = R1.to(embed.weight.device).to(_HP_DTYPE)
                 if W_f64.shape[-1] == r1_size:
                     new_w = torch.matmul(W_f64, R_f64)
                 elif W_f64.shape[-1] % r1_size == 0:
@@ -937,7 +938,7 @@ class SpinQuantPreprocessor:
         if R2_head is None:
             return
 
-        R2 = R2_head.data.to(torch.float64)
+        R2 = R2_head.data.to(_HP_DTYPE)
         R2_T = R2.t()
 
         n_fused = 0
@@ -950,7 +951,7 @@ class SpinQuantPreprocessor:
             if hasattr(attn, "v_proj"):
                 W = attn.v_proj.weight.data
                 dtype = W.dtype
-                W = W.to(torch.float64)
+                W = W.to(_HP_DTYPE)
                 n_heads = W.shape[0] // self.head_dim
                 W_reshaped = W.reshape(n_heads, self.head_dim, W.shape[1])
                 W_reshaped = torch.einsum("ij,kjl->kil", R2_T, W_reshaped)
@@ -961,7 +962,7 @@ class SpinQuantPreprocessor:
             if hasattr(attn, "o_proj"):
                 W = attn.o_proj.weight.data
                 dtype = W.dtype
-                W = W.to(torch.float64)
+                W = W.to(_HP_DTYPE)
                 n_heads = W.shape[1] // self.head_dim
                 W_reshaped = W.reshape(W.shape[0], n_heads, self.head_dim)
                 W_reshaped = torch.einsum("ijk,kl->ijl", W_reshaped, R2)
@@ -993,7 +994,7 @@ class SpinQuantPreprocessor:
             R4_matrix = getattr(self.model, "spinquant_R4_matrix", None)
             if R4_matrix is None:
                 raise RuntimeError("[SpinQuant] random_r4=True but spinquant_R4_matrix buffer not found.")
-            R4 = R4_matrix.to(torch.float64)
+            R4 = R4_matrix.to(_HP_DTYPE)
 
         n_fused = 0
         for layer in self._get_layers():
@@ -1006,7 +1007,7 @@ class SpinQuantPreprocessor:
 
                 if use_random:
                     # Random: explicit W @ R per block
-                    W = W.to(torch.float64)
+                    W = W.to(_HP_DTYPE)
                     if r4_size == W.shape[1]:
                         mlp.down_proj.weight.data = (W @ R4).to(dtype)
                     else:
