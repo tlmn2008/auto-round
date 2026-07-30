@@ -6,7 +6,7 @@
   "source_branch": "main",
   "migration_started_at": "2026-07-28T20:00:00+08:00",
   "migration_finished_at": "2026-07-29T01:10:00+08:00",
-  "sdk_version": "/usr/local/corex (IX-ML 4.4.0, Driver 4.5.0, CUDA 兼容 10.2, torch 2.10.0+corex.4.5.0.20260630)",
+  "sdk_version": "CoreX 4.5.0.20260630",
   "skill_version": "corex-CUDA-compatible-migration",
 
   "compile_status": "not_applicable",
