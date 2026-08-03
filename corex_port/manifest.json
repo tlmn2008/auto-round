@@ -8,16 +8,13 @@
   "migration_finished_at": "2026-07-29T01:10:00+08:00",
   "sdk_version": "CoreX 4.5.0.20260630",
   "skill_version": "corex-CUDA-compatible-migration",
-
   "compile_status": "not_applicable",
   "test_status": "partial_pass",
   "overall_status": "partial",
-
   "tests_run": 285,
   "tests_passed": 125,
   "tests_failed": 135,
   "tests_skipped": 25,
-
   "summary": "auto-round 是 Intel 出品的纯 Python LLM/VLM 低比特量化工具（auto_round + auto_round_extension），无 .cu/CMake/CUDAExtension，pip 安装不触发任何编译，故 compile_status=not_applicable。其 CUDA 相关性完全在运行时：依赖 PyTorch(CUDA=ivcore11) 及可选第三方低比特 CUDA kernel 后端。在 BI-V150(GPU0) 上已跑通完整量化流程（Qwen3-0.6B W4G128 实测成功）并执行完整 test/test_cuda 用例集：285 例中 125 通过 / 135 失败(含 25 errors) / 25 跳过。关键 CoreX 适配：把 SpinQuant/Hadamard 旋转变换的 FP64 中间量做平台守护降级到 FP32（ivcore11 无真 FP64），使旋转等价性等一批用例由失败转通过；并让测试的 CUDA 可用性探测识别 CoreX(/usr/local/corex)。绝大多数失败为外部依赖：离线且无 HF token 导致模型/评测数据集不可得，以及 gptqmodel/marlin/exllama 等第三方 CUDA kernel 未适配 ivcore11；另有 torch(corex) 分配器在个别驱动操作上报 operation not supported。这些均非 auto-round 自身缺陷。",
   "key_adaptations": [
     "新增 auto_round/algorithms/transforms/_corex_dtype.py：运行时探测 CoreX(/usr/local/corex 路径 / COREX_PATH / 设备名含 Iluvatar/BI-V) 后导出 HP_DTYPE，CoreX 取 float32、其它平台仍取 float64，规避 ivcore11 无真 FP64 的 gemm of double not supported。",
@@ -25,21 +22,11 @@
     "测试 CUDA 可用性探测追加 /usr/local/corex 识别(test_evaluation.py、test_vllm.py)，additive guard 不回归 NVIDIA 检测分支。",
     "运行方式：pip install -e . --no-deps 注册 auto-round 元数据(解除 require_version 伪跳过)；只用 GPU0(CUDA_VISIBLE_DEVICES=0)；HF_HUB_DISABLE_XET=1 规避 Xet 卡死；离线跑让未缓存模型快速失败而非挂起。"
   ],
-  "terminal_blockers": [],
-  "workaround_blockers": [
-    "SpinQuant/Hadamard 旋转变换 FP64 GEMM 不支持：已用平台守护 HP_DTYPE 降级 FP32 解决(cos_sim>0.9999 判据仍达标)。",
-    "gptqmodel/marlin/exllama 第三方低比特 CUDA kernel 在 ivcore11 不可用(marlin 要 SM>=8.0，ivcore11 报 7.1；gptqmodel cpp 扩展需 torch>=2.11；clang JIT 编译 gptq_marlin_fp16.cu 失败)：app 层可回退 torch/triton 后端，但具体后端用例本环境无法通过，属外部依赖。",
-    "torch(corex) 分配器/驱动在部分量化/评测算子上报 CUDA driver error: operation not supported(CUDACachingAllocator.cpp:491)：孤立分配可用，仅特定算子路径命中，属平台运行时缺口，本环境未根除。",
-    "离线且无 HF token：受限(gated)/未缓存/超大模型与 lm_eval 评测数据集不可得，属外部依赖(有 token+稳定网络即可解除)。",
-    "GGUF 导出不支持 Qwen3ForCausalLM 架构：上游功能限制(NVIDIA 上同样报错)，与 CoreX 无关。"
-  ],
-
   "upstream_assessment": {
     "upstream_status": "ready",
     "notes": "CoreX 适配均为条件保护、非侵入式，可直接向上游提 PR：(1) _corex_dtype.HP_DTYPE 通过运行时平台探测选择精度，非 CoreX 平台恒为 float64，与原行为字节一致，不回归 NVIDIA/CPU/XPU；5 个变换文件仅把硬编码 torch.float64/.double() 替换为该守护常量。(2) 测试 skipif 追加 /usr/local/corex 为 additive guard，NVIDIA 检测分支不变。评审中上游可能倾向用更平台无关的探测(如直接 torch.cuda.is_available()/能力查询)替代路径探测，属打磨项而非阻塞。未发现需单独回上游的仓库自身 bug。"
   },
   "bugfixes": [],
-
   "github": {
     "fork_url": "https://github.com/tlmn2008/auto-round",
     "branch": "corex-port",
@@ -50,7 +37,6 @@
     "push_status": "success",
     "pushed_at": "2026-07-29T01:15:00+08:00"
   },
-
   "local_logs": {
     "compile_log": "corex_port/build/compile_status.md",
     "test_log": "corex_port/test/test.log"

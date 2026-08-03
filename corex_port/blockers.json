@@ -1,18 +1,17 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "repo": "auto-round",
-  "target": "Iluvatar CoreX ivcore11 (BI-V150)",
+  "target": "BI-V150",
   "blockers": [
     {
       "id": "cuda-driver-operation-not-supported-allocator",
-      "symptom": "test_model_free_parity 系列量化时 model_free.py L641 反复告警 'Failed to quantize model.decoder.layers.*: CUDA driver error: operation not supported ... Keeping original weight'，导致权重未被量化、parity 断言失败；TestHFEvaluation 走 lm_eval from_pretrained 的 caching_allocator_warmup 也抛同一 RuntimeError。",
-      "classification": "workaround-able",
-      "resolved": false,
+      "desc": "test_model_free_parity 系列量化时 model_free.py L641 反复告警 'Failed to quantize model.decoder.layers.*: CUDA driver error: operation not supported ... Keeping original weight'，导致权重未被量化、parity 断言失败；TestHFEvaluation 走 lm_eval from_pretrained 的 caching_allocator_warmup 也抛同一 RuntimeError。",
       "category": "runtime",
       "phase": "runtime",
-      "final_verdict": "为 torch(corex) 分配器/驱动对某一操作的平台缺口，非 auto-round 自身问题；auto-round 已自带 try/except 降级（Keeping original weight），只是使 parity/eval 断言失败。属可绕过但本环境未根除，需 CoreX 侧驱动/运行时支持该操作或调整 torch/transformers 版本组合。",
-      "error_snippet": "RuntimeError: CUDA driver error: operation not supported | /home/corex/sw_home/apps/pytorch/c10/cuda/CUDACachingAllocator.cpp:491 | status",
-      "root_cause": "torch 2.10.0+corex 的 CUDA caching allocator 在某些特定驱动操作上返回 operation not supported（ivcore11 驱动 CUDA 兼容版本 10.2）。该错误并非通用分配失败：孤立的 torch.empty(fp16, device=cuda) 各尺寸均成功，facebook/opt-125m 走 from_pretrained(device_map=cuda) 也成功；仅在 transformers 5.x 的 caching_allocator_warmup / 部分 model_free RTN 量化算子路径下触发，属特定算子/驱动 API 的平台缺口。",
+      "verdict": "corex-issue",
+      "status": "open",
+      "error": "RuntimeError: CUDA driver error: operation not supported | /home/corex/sw_home/apps/pytorch/c10/cuda/CUDACachingAllocator.cpp:491 | status",
+      "root_cause": "torch 2.10.0+corex 的 CUDA caching allocator 在某些特定驱动操作上返回 operation not supported（ivcore11 驱动 CUDA 兼容版本 10.2）。该错误并非通用分配失败：孤立的 torch.empty(fp16, device=cuda) 各尺寸均成功，facebook/opt-125m 走 from_pretrained(device_map=cuda) 也成功；仅在 transformers 5.x 的 caching_allocator_warmup / 部分 model_free RTN 量化算子路径下触发，属特定算子/驱动 API 的平台缺口。  结论: 为 torch(corex) 分配器/驱动对某一操作的平台缺口，非 auto-round 自身问题；auto-round 已自带 try/except 降级（Keeping original weight），只是使 parity/eval 断言失败。属可绕过但本环境未根除，需 CoreX 侧驱动/运行时支持该操作或调整 torch/transformers 版本组合。",
       "attempts": [
         {
           "action": "孤立复现：对 1K~2亿元素的 torch.empty(dtype=fp16, device=cuda) 逐一分配",
@@ -36,15 +35,14 @@
     },
     {
       "id": "fp64-gemm-rotation-transform",
-      "symptom": "运行 SpinQuant R2/R3/R4 旋转、test_rotation_equivalence、test_random_transform_mxfp4_quant_infer 时抛 RuntimeError: gemm of double is not supported on CoreX；另有 UserWarning: Limited support for torch.double。",
-      "classification": "workaround-able",
-      "resolved": true,
-      "category": "precision_fp64",
+      "desc": "运行 SpinQuant R2/R3/R4 旋转、test_rotation_equivalence、test_random_transform_mxfp4_quant_infer 时抛 RuntimeError: gemm of double is not supported on CoreX；另有 UserWarning: Limited support for torch.double。",
+      "category": "precision",
       "phase": "runtime",
+      "verdict": "workaround",
+      "status": "fixed",
       "file": "auto_round/algorithms/transforms/spinquant/preprocessor.py",
-      "final_verdict": "本为硬件级 FP64 缺失，但测试的等价性判据（cos_sim>0.9999）容忍 float32 漂移，故用平台守护的 float32 降级即可解决，非 terminal。",
-      "error_snippet": "RuntimeError: gemm of double is not supported on CoreX.",
-      "root_cause": "ivcore11 无真 FP64；旋转/哈达玛变换用 torch.float64 中间量做 matmul/einsum，触发设备端 FP64 GEMM 不支持。",
+      "error": "RuntimeError: gemm of double is not supported on CoreX.",
+      "root_cause": "ivcore11 无真 FP64；旋转/哈达玛变换用 torch.float64 中间量做 matmul/einsum，触发设备端 FP64 GEMM 不支持。  结论: 本为硬件级 FP64 缺失，但测试的等价性判据（cos_sim>0.9999）容忍 float32 漂移，故用平台守护的 float32 降级即可解决，非 terminal。",
       "attempts": [
         {
           "action": "新增 auto_round/algorithms/transforms/_corex_dtype.py，探测 CoreX 后导出 HP_DTYPE（CoreX=float32，其它=float64），把 5 个变换文件里的 torch.float64/.double() 高精度路径统一改走 HP_DTYPE（平台守护，NVIDIA 路径不变）",
@@ -64,14 +62,13 @@
     },
     {
       "id": "gptqmodel-marlin-exllama-kernels-unavailable",
-      "symptom": "marlin 后端报 ImportError: Marlin kernel requires compute capability >= 8.0（ivcore11 报 7.1）；exllama/gptqmodel 走 torch_extensions JIT 编译路径失败；gptqmodel cpp 扩展提示需 torch>=2.11（本机 2.10）不加载。",
-      "classification": "workaround-able",
-      "resolved": false,
+      "desc": "marlin 后端报 ImportError: Marlin kernel requires compute capability >= 8.0（ivcore11 报 7.1）；exllama/gptqmodel 走 torch_extensions JIT 编译路径失败；gptqmodel cpp 扩展提示需 torch>=2.11（本机 2.10）不加载。",
       "category": "dependency",
       "phase": "runtime",
-      "final_verdict": "app 层可回退到 torch/triton 后端（这些用例通过），但针对 marlin/exllama/gptqmodel-kernel 的具体后端用例无法在本环境通过；需上游把这些 kernel 适配 ivcore11 或提供 clang 编译版本。属外部依赖，非 auto-round 自身问题。",
-      "error_snippet": "ImportError: Marlin kernel requires compute capability >= 8.0; build_root=/root/.cache/gptqmodel/torch_extensions/exllama...",
-      "root_cause": "第三方低比特 CUDA kernel（marlin 要求 SM>=8.0/Ampere，ivcore11 为 Volta 级；exllama/gptqmodel 扩展需 nvcc/torch>=2.11 编译）未针对 ivcore11 提供/构建。gptqmodel 7.3.2 还硬钉 numpy==2.2.6，与 corex torch(numpy<2) 冲突。",
+      "verdict": "not-corex",
+      "status": "wont_fix",
+      "error": "ImportError: Marlin kernel requires compute capability >= 8.0; build_root=/root/.cache/gptqmodel/torch_extensions/exllama...",
+      "root_cause": "第三方低比特 CUDA kernel（marlin 要求 SM>=8.0/Ampere，ivcore11 为 Volta 级；exllama/gptqmodel 扩展需 nvcc/torch>=2.11 编译）未针对 ivcore11 提供/构建。gptqmodel 7.3.2 还硬钉 numpy==2.2.6，与 corex torch(numpy<2) 冲突。  结论: app 层可回退到 torch/triton 后端（这些用例通过），但针对 marlin/exllama/gptqmodel-kernel 的具体后端用例无法在本环境通过；需上游把这些 kernel 适配 ivcore11 或提供 clang 编译版本。属外部依赖，非 auto-round 自身问题。",
       "attempts": [
         {
           "action": "pip 安装 gptqmodel 7.3.2",
@@ -91,14 +88,13 @@
     },
     {
       "id": "offline-model-and-dataset-unavailable",
-      "symptom": "OSError: We couldn't connect to 'https://huggingface.co' ... couldn't find them in the cached files；huggingface_hub LocalEntryNotFoundError / OfflineModeIsEnabled；ConnectionError: Couldn't reach 'EleutherAI/lambada_openai' / 'baber/piqa' / 'BAAI/CCI3-HQ'。",
-      "classification": "workaround-able",
-      "resolved": false,
+      "desc": "OSError: We couldn't connect to 'https://huggingface.co' ... couldn't find them in the cached files；huggingface_hub LocalEntryNotFoundError / OfflineModeIsEnabled；ConnectionError: Couldn't reach 'EleutherAI/lambada_openai' / 'baber/piqa' / 'BAAI/CCI3-HQ'。",
       "category": "test_infra",
       "phase": "runtime",
-      "final_verdict": "属外部依赖(无 HF token + 网络不稳定 + 模型体量)，非 CoreX/ivcore11 适配问题。有 HF token 与稳定网络(或预置本地模型缓存)即可解除。",
-      "error_snippet": "OSError: We couldn't connect to 'https://huggingface.co' ... couldn't find them in the cached files.",
-      "root_cause": "本机无 HF token，未认证访问 HF 对较大/分片模型下载不稳定甚至停滞，且 Xet 后端 xet_get 卡死；受限(gated) 模型(meta-llama/mistralai/google gemma-3 等)无 token 无法下载；超大模型(DeepSeek-V2-Lite、Qwen-Omni-30B、FLUX、Mixtral、Llama-4-Scout 等)体量过大。为避免下载挂死，最终用 HF_HUB_OFFLINE=1 离线跑，未缓存者立即失败。lm_eval 的 lambada_openai/piqa 评测集同理离线不可得。",
+      "verdict": "not-corex",
+      "status": "wont_fix",
+      "error": "OSError: We couldn't connect to 'https://huggingface.co' ... couldn't find them in the cached files.",
+      "root_cause": "本机无 HF token，未认证访问 HF 对较大/分片模型下载不稳定甚至停滞，且 Xet 后端 xet_get 卡死；受限(gated) 模型(meta-llama/mistralai/google gemma-3 等)无 token 无法下载；超大模型(DeepSeek-V2-Lite、Qwen-Omni-30B、FLUX、Mixtral、Llama-4-Scout 等)体量过大。为避免下载挂死，最终用 HF_HUB_OFFLINE=1 离线跑，未缓存者立即失败。lm_eval 的 lambada_openai/piqa 评测集同理离线不可得。  结论: 属外部依赖(无 HF token + 网络不稳定 + 模型体量)，非 CoreX/ivcore11 适配问题。有 HF token 与稳定网络(或预置本地模型缓存)即可解除。",
       "attempts": [
         {
           "action": "设 HF_HUB_DISABLE_XET=1 规避 Xet 卡死，改普通 HTTP",
@@ -123,14 +119,13 @@
     },
     {
       "id": "gguf-export-qwen3-arch-unsupported",
-      "symptom": "NotImplementedError: Model Qwen3ForCausalLM is not supported by ...（gguf 导出/自动方案 gguf 相关用例）。",
-      "classification": "workaround-able",
-      "resolved": false,
+      "desc": "NotImplementedError: Model Qwen3ForCausalLM is not supported by ...（gguf 导出/自动方案 gguf 相关用例）。",
       "category": "dependency",
       "phase": "runtime",
-      "final_verdict": "上游 GGUF 功能对 Qwen3 的支持缺失，非 CoreX 适配问题；换受支持架构模型即可，属外部/上游限制。",
-      "error_snippet": "NotImplementedError: Model Qwen3ForCausalLM is not supported by",
-      "root_cause": "离线可用的模型仅 Qwen3-0.6B，而 auto-round 的 GGUF 导出对 Qwen3 架构尚未支持；与 CoreX 无关(在 NVIDIA 上同样报此错)。",
+      "verdict": "not-corex",
+      "status": "wont_fix",
+      "error": "NotImplementedError: Model Qwen3ForCausalLM is not supported by",
+      "root_cause": "离线可用的模型仅 Qwen3-0.6B，而 auto-round 的 GGUF 导出对 Qwen3 架构尚未支持；与 CoreX 无关(在 NVIDIA 上同样报此错)。  结论: 上游 GGUF 功能对 Qwen3 的支持缺失，非 CoreX 适配问题；换受支持架构模型即可，属外部/上游限制。",
       "attempts": [
         {
           "action": "确认为上游 GGUF 架构支持问题而非平台问题；若有受支持架构的本地模型即可通过",

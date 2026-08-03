@@ -1,34 +1,9 @@
 {
-  "schema_version": "1.0",
-  "repo": "auto-round",
-  "target": "Iluvatar CoreX ivcore11 (BI-V150)",
-  "suite": "pytest test/test_cuda -v -rA --continue-on-collection-errors --timeout=300 --timeout-method=signal",
-  "duration_seconds": 3415.63,
   "tests_run": 285,
   "tests_passed": 125,
   "tests_failed": 135,
   "tests_skipped": 25,
-  "note": "tests_failed 含 pytest 报告的 110 failed + 25 errors（其中 2 为 collection error），errors 归并入 failed 以满足 tests_run=passed+failed+skipped。完整逐用例输出见同目录 test.log。绝大多数失败为外部依赖（离线无 HF token 导致模型/评测数据集不可得）与第三方低比特 CUDA kernel（gptqmodel/marlin/exllama）在 ivcore11 不可用，详见 blockers.json。",
-  "metrics": [
-    {
-      "name": "overall_pass_rate",
-      "metric_type": "pass_rate",
-      "value": 0.4386,
-      "unit": "ratio",
-      "reference": "125/285 (passed/total, 含跳过)",
-      "device": "Iluvatar BI-V150 (GPU0)",
-      "source": "corex_port/test/test.log"
-    },
-    {
-      "name": "pass_rate_excluding_skipped",
-      "metric_type": "pass_rate",
-      "value": 0.4808,
-      "unit": "ratio",
-      "reference": "125/260 (passed/(passed+failed))",
-      "device": "Iluvatar BI-V150 (GPU0)",
-      "source": "corex_port/test/test.log"
-    }
-  ],
+  "duration_seconds": 3415.63,
   "skipped_reasons": [
     {
       "reason": "test requires multiple cards.",
@@ -78,5 +53,26 @@
       "legitimate": true,
       "note": "BI-V150 单卡显存 32GB，不满足 >40GB 要求，属硬件资源约束。"
     }
-  ]
+  ],
+  "metrics": [
+    {
+      "name": "overall_pass_rate",
+      "metric_type": "pass_rate",
+      "value": 0.4386,
+      "unit": "ratio",
+      "reference": "125/285 (passed/total, 含跳过)",
+      "device": "Iluvatar BI-V150 (GPU0)",
+      "source": "corex_port/test/test.log"
+    },
+    {
+      "name": "pass_rate_excluding_skipped",
+      "metric_type": "pass_rate",
+      "value": 0.4808,
+      "unit": "ratio",
+      "reference": "125/260 (passed/(passed+failed))",
+      "device": "Iluvatar BI-V150 (GPU0)",
+      "source": "corex_port/test/test.log"
+    }
+  ],
+  "notes": "schema_version: 1.0\nrepo: auto-round\ntarget: Iluvatar CoreX ivcore11 (BI-V150)\nsuite: pytest test/test_cuda -v -rA --continue-on-collection-errors --timeout=300 --timeout-method=signal\nnote: tests_failed 含 pytest 报告的 110 failed + 25 errors（其中 2 为 collection error），errors 归并入 failed 以满足 tests_run=passed+failed+skipped。完整逐用例输出见同目录 test.log。绝大多数失败为外部依赖（离线无 HF token 导致模型/评测数据集不可得）与第三方低比特 CUDA kernel（gptqmodel/marlin/exllama）在 ivcore11 不可用，详见 blockers.json。"
 }
