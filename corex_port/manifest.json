@@ -27,6 +27,10 @@
     "notes": "CoreX 适配均为条件保护、非侵入式，可直接向上游提 PR：(1) _corex_dtype.HP_DTYPE 通过运行时平台探测选择精度，非 CoreX 平台恒为 float64，与原行为字节一致，不回归 NVIDIA/CPU/XPU；5 个变换文件仅把硬编码 torch.float64/.double() 替换为该守护常量。(2) 测试 skipif 追加 /usr/local/corex 为 additive guard，NVIDIA 检测分支不变。评审中上游可能倾向用更平台无关的探测(如直接 torch.cuda.is_available()/能力查询)替代路径探测，属打磨项而非阻塞。未发现需单独回上游的仓库自身 bug。"
   },
   "bugfixes": [],
+  "defects_summary": {
+    "count": 1,
+    "high_confidence": 0
+  },
   "github": {
     "fork_url": "https://github.com/tlmn2008/auto-round",
     "branch": "corex-port",

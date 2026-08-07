@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "repo": "auto-round",
+  "target": "BI-V150",
+  "sdk_version": "CoreX 4.5.0.20260630",
+  "defects": [
+    {
+      "id": "caching-allocator-op-not-supported",
+      "defect_key": "driver:caching-allocator-op-not-supported",
+      "desc": "torch 2.10.0+corex 的 CUDA caching allocator 在特定驱动操作上返回 'CUDA driver error: operation not supported'(CUDACachingAllocator.cpp:491)。触发于 transformers 5.x 的 caching_allocator_warmup 与部分 model_free RTN 量化算子路径，导致权重未被量化(auto-round 降级 Keeping original weight)使 parity/eval 断言失败。",
+      "suspected_component": "driver",
+      "component_detail": "torch CUDACachingAllocator 预热(caching_allocator_warmup)/量化算子路径命中的某一驱动 API 返回 cudaErrorNotSupported(operation not supported)；ivcore11 驱动 CUDA 兼容版本 10.2，疑似该异步内存/内存池类驱动操作未支持",
+      "confidence": "medium",
+      "symptom": "crash",
+      "affected_tests": [
+        "test/test_cuda/quantization/test_model_free_parity.py::test_parity_model_free_vs_disable_opt_rtn",
+        "test/test_cuda/advanced/test_evaluation.py::TestHFEvaluation"
+      ],
+      "error": "RuntimeError: CUDA driver error: operation not supported | /home/corex/sw_home/apps/pytorch/c10/cuda/CUDACachingAllocator.cpp:491 | status",
+      "root_cause_hypothesis": "并非通用分配失败，而是某个特定驱动操作(疑似缓存分配器预热用到的异步分配/内存池/驱动能力查询类 API)在 ivcore11 驱动 CUDA 兼容层(10.2)上未实现，返回 operation not supported。非 auto-round 自身缺陷——它已自带 try/except 降级(Keeping original weight)，只是使 parity/eval 断言失败。疑似 CoreX 驱动/cudart 兼容层的平台缺口。",
+      "evidence": "隔离出 CoreX 因素：孤立的 torch.empty(dtype=fp16, device=cuda) 从 1K 到 2 亿元素各尺寸均分配成功；facebook/opt-125m 走 AutoModelForCausalLM.from_pretrained(device_map='cuda', fp16) 也加载成功、未触发；仅在 transformers 5.x caching_allocator_warmup / model_free RTN 量化算子的特定路径下命中 allocator:491，说明是特定驱动操作而非通用内存分配问题(RuntimeError 在本轮合计出现约 14 次)。运行时/库级问题依赖仓库+transformers 上下文，未能最小隔离为独立复现件，故置 medium、不附 reproduce。",
+      "blocker_ref": "cuda-driver-operation-not-supported-allocator",
+      "ref": "iluvatar-cuda-base: 驱动 CUDA 兼容版本 10.2 / 部分 driver API 未支持"
+    }
+  ],
+  "notes": "auto-round 为纯 Python 量化工具，CUDA 相关性全在运行时。仅一条 corex-issue 升级为 defect：torch(corex) 缓存分配器在特定驱动操作上报 operation not supported(疑似 CoreX 驱动/cudart 兼容层缺口)，medium(无法最小隔离，未附独立复现件)。其余 blockers 不升级：fp64-gemm-rotation-transform 为 workaround/fixed(平台守护 FP64→FP32 降级，用例已转通过，根因 FP64 缺失属已知硬件级，非本仓失败)；gptqmodel-marlin-exllama-kernels-unavailable / offline-model-and-dataset-unavailable / gguf-export-qwen3-arch-unsupported 均为 not-corex(第三方低比特 kernel 未适配 / 无 HF token 离线依赖 / 上游 GGUF 架构支持缺失)。"
+}
